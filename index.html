@@ -628,8 +628,6 @@ s.hidden=false;syncMusic(jumpTo);ringCall();resumeMoments(s)
 for(const slide of [s,slides[page+1]]){
  slide?.querySelectorAll('img[loading="lazy"]').forEach(img=>img.loading='eager')
 }
-const upcoming=[-1,1,6,11,15,17].indexOf(page)
-if(upcoming>0&&players[upcoming].preload==='none')players[upcoming].preload='auto'
 document.querySelector("#progress i").style.width=(page+1)*100/slides.length+"%"
 s.tabIndex=-1;s.focus({preventScroll:true})
 scrollTo(0,0)
@@ -753,11 +751,55 @@ let ctx,master,buses,timer,playing=false,tick=0,nextAt=0,profile=-1,sleepTimer
 const songs=['First Hello · Piano','Tere Bina Na Guzara E','Waalian','Lover','O Meri Laila','Khaab','Always · Piano & strings']
 const players=[null,...document.querySelectorAll('.recording'),null]
 let pendingStops=[],partyBus,partyTimer
-function sing(i){
- const el=players[i]
- if(!el||!playing)return
+let audible=-1,requestId=0,warmTimer
+function warmNext(){
+ clearTimeout(warmTimer)
+ const upcoming=players[profile+1]
+ if(!playing||!upcoming||upcoming.preload!=='none')return
+ warmTimer=setTimeout(()=>{
+  if(playing&&upcoming===players[profile+1]&&upcoming.preload==='none'){
+   upcoming.preload='auto'
+   upcoming.load()
+  }
+ },profile===0?0:950)
+}
+function level(i){
+ return i===0||i===6?1:i===5?(partyBus ? .045 : .22):i===1&&slides[page].id==='call' ? .105 : .27
+}
+function crossfade(next){
+ const first=audible<0
+ if(audible!==next&&(next===0||next===6)){tick=0;nextAt=ctx.currentTime+.025}
+ audible=next
+ const t=ctx.currentTime
+ buses.forEach((bus,i)=>{
+  clearTimeout(pendingStops[i])
+  bus.gain.setTargetAtTime(i===next?level(i):0,t,first?.12:i===next?.55:.5)
+  if(players[i]&&i!==next&&!players[i].paused)pendingStops[i]=setTimeout(()=>{
+   if(audible!==i&&profile!==i){players[i].pause();players[i].currentTime=0}
+  },2400)
+ })
+ queue()
+ if(audible===profile)warmNext()
+}
+function startTrack(next){
+ const id=++requestId
+ clearTimeout(warmTimer)
+ players.forEach((el,i)=>{
+  if(el&&i!==next&&i!==audible&&!el.paused&&buses[i].gain.value<.001)el.pause()
+ })
+ const el=players[next]
+ if(!el){crossfade(next);return}
+ clearTimeout(pendingStops[next])
  el.preload='auto'
- el.play().catch(e=>{if(profile===i&&playing&&e.name!=='AbortError'){setMusic(false);sound.textContent='♫ Tap to play'}})
+ const ready=el.play()
+ if(audible<0||(audible!==next&&players[audible]?.paused))crossfade(0)
+ ready.then(()=>{
+  if(id===requestId&&playing&&profile===next)crossfade(next)
+ }).catch(e=>{
+  if(id===requestId&&playing&&e.name!=='AbortError'){
+   setMusic(false);sound.textContent='♫ Tap to play'
+  }
+ })
 }
 let ringtone,ringInterval
 function ringCall(){
@@ -771,7 +813,7 @@ function ringCall(){
  if(!playing||slides[page].id!=='call'||document.hidden)return
  ringtone=ctx.createGain()
  ringtone.connect(master)
- buses[1].gain.setTargetAtTime(.105,ctx.currentTime,.16)
+ if(audible===1)buses[1].gain.setTargetAtTime(.105,ctx.currentTime,.16)
  function chime(){
   const start=ctx.currentTime+.09
   for(const offset of [0,.52]){
@@ -791,20 +833,13 @@ function syncMusic(){
  $('#now').textContent=(playing?'♫ ':'')+songs[next]
  updateNav()
  if(!ctx)return
- if(profile===next){if(!partyBus)buses[profile].gain.setTargetAtTime(profile===0||profile===6?1:profile===5?.22:.27,ctx.currentTime,.45);return}
- if(next===0||next===6){tick=0;nextAt=ctx.currentTime+.025}
- const first=profile<0
+ if(!playing)return
+ if(profile===next){
+  if(audible===next&&!partyBus)buses[next].gain.setTargetAtTime(level(next),ctx.currentTime,.4)
+  return
+ }
  profile=next
- const t=ctx.currentTime
- buses.forEach((bus,i)=>{
-  clearTimeout(pendingStops[i])
-  const target=i===next?(i===0||i===6?1:i===5?.22:.27):0
-  bus.gain.setTargetAtTime(target,t,first?.16:i===next?.77:.39)
-  if(players[i]&&i!==next&&!players[i].paused)pendingStops[i]=setTimeout(()=>{
-   if(profile!==i){players[i].pause();players[i].currentTime=0}
-  },2200)
- })
- if(next)sing(next)
+ startTrack(next)
 }
 function celebrate(){
  const canvas=document.createElement('canvas')
@@ -886,7 +921,7 @@ function tone(bus,key,level,len,t,attack=.016,wave='sine',bend=1){
 }
 const ending=[69,0,74,0,0,78,76,0,73,69,0,0,71,0,74,78,0,0,79,0,0,74,0,71,69,0,0,66,0,74,73,0,0,69,0,0,67,0,71,74,0,0,73,0,69,0,0,0]
 function schedule(i,t){
- if(profile===6){
+ if(audible===6){
   const b=i%6,c=chords[Math.floor(i/6)%8],bus=buses[6],m=ending[i%48]
   if(!b)c.slice(1,4).forEach((p,k)=>tone(bus,p,.018,7,t+k*.08,.68,'triangle'))
   if(b%2===0)tone(bus,c[b/2],.042,4.6,t,.055)
@@ -901,9 +936,9 @@ function schedule(i,t){
  if(m){tone(bus,m,.043,2.55,t+.04,.024);tone(bus,m+12,.006,1.5,t+.05,.02)}
 }
 function queue(){
- if(!playing||(profile!==0&&profile!==6))return
+ if(!playing||(audible!==0&&audible!==6))return
  if(nextAt<ctx.currentTime)nextAt=ctx.currentTime+.04
- while(nextAt<ctx.currentTime+.35){schedule(tick++,nextAt);nextAt+=profile===6?.46:.36}
+ while(nextAt<ctx.currentTime+.35){schedule(tick++,nextAt);nextAt+=audible===6?.46:.36}
 }
 function initMusic(){
  ctx=new (window.AudioContext||window.webkitAudioContext)()
@@ -916,11 +951,15 @@ function initMusic(){
 function setMusic(on){
  if(!on&&partyBus){partyBus.gain.setTargetAtTime(0,ctx.currentTime,.03);partyBus=null;clearTimeout(partyTimer);buses[5].gain.setTargetAtTime(.22,ctx.currentTime,.4)}
  if(!ctx)initMusic()
- clearTimeout(sleepTimer);clearInterval(timer);const prev=profile;playing=on;syncMusic();ringCall()
+ clearTimeout(sleepTimer);clearInterval(timer);playing=on
  if(on){
-  ctx.resume();if(prev===profile&&profile>0)sing(profile);master.gain.setTargetAtTime(.92,ctx.currentTime,.36)
+  ctx.resume()
+  profile=-1
+  syncMusic();ringCall()
+  master.gain.setTargetAtTime(.92,ctx.currentTime,.15)
   queue();timer=setInterval(queue,85)
  }else{
+  ++requestId;clearTimeout(warmTimer);syncMusic();ringCall()
   master.gain.setTargetAtTime(0,ctx.currentTime,.055)
   sleepTimer=setTimeout(()=>{if(!playing){players.filter(Boolean).forEach(el=>el.pause());ctx.suspend()}},750)
  }

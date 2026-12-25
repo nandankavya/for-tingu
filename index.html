@@ -745,11 +745,27 @@ entry.onfocus=()=>entry.select()
 updateNav()
 $('#openNote').onclick=()=>{$('#note').showModal();$('#note').scrollTop=0;if(!ctx)setMusic(true)}
 $('#closeNote').onclick=()=>$('#note').close()
-$('#begin').onclick=()=>{$('#note').close();turn(1)}
+$('#begin').onclick=()=>{
+ $('#note').close()
+ if(blocked||!ctx)setMusic(true)
+ else if(playing){
+  if(ctx.state!=='running')ctx.resume()
+  if(players[0].paused||players[0].currentTime===0)startTrack(0)
+ }
+ turn(1)
+}
 const sound=$('#sound')
-let ctx,master,buses,timer,playing=false,tick=0,nextAt=0,profile=-1,sleepTimer
+let ctx,master,buses,playing=false,profile=-1,sleepTimer,blocked=false
 const songs=['First Hello · Piano','Tere Bina Na Guzara E','Waalian','Lover','O Meri Laila','Khaab','Always · Piano & strings']
-const players=[null,...document.querySelectorAll('.recording'),null]
+function pianoTrack(number){
+ const el=document.createElement('audio')
+ el.loop=true
+ el.preload=number===0?'auto':'none'
+ el.src='media/piano-'+number+'.mp3'
+ document.body.append(el)
+ return el
+}
+const players=[pianoTrack(0),...document.querySelectorAll('.recording'),pianoTrack(6)]
 let pendingStops=[],partyBus,partyTimer
 let audible=-1,requestId=0,warmTimer
 function warmNext(){
@@ -764,11 +780,10 @@ function warmNext(){
  },profile===0?0:950)
 }
 function level(i){
- return i===0||i===6?1:i===5?(partyBus ? .045 : .22):i===1&&slides[page].id==='call' ? .105 : .27
+ return i===0||i===6 ? .54 : i===5?(partyBus ? .045 : .22):i===1&&slides[page].id==='call' ? .105 : .27
 }
 function crossfade(next){
  const first=audible<0
- if(audible!==next&&(next===0||next===6)){tick=0;nextAt=ctx.currentTime+.025}
  audible=next
  const t=ctx.currentTime
  buses.forEach((bus,i)=>{
@@ -778,7 +793,6 @@ function crossfade(next){
    if(audible!==i&&profile!==i){players[i].pause();players[i].currentTime=0}
   },2400)
  })
- queue()
  if(audible===profile)warmNext()
 }
 function startTrack(next){
@@ -788,16 +802,14 @@ function startTrack(next){
   if(el&&i!==next&&i!==audible&&!el.paused&&buses[i].gain.value<.001)el.pause()
  })
  const el=players[next]
- if(!el){crossfade(next);return}
  clearTimeout(pendingStops[next])
  el.preload='auto'
  const ready=el.play()
- if(audible<0||(audible!==next&&players[audible]?.paused))crossfade(0)
  ready.then(()=>{
   if(id===requestId&&playing&&profile===next)crossfade(next)
  }).catch(e=>{
   if(id===requestId&&playing&&e.name!=='AbortError'){
-   setMusic(false);sound.textContent='♫ Tap to play'
+   setMusic(false);blocked=true;sound.textContent='♫ Tap to play'
   }
  })
 }
@@ -909,8 +921,6 @@ function celebrate(){
  clearTimeout(partyTimer)
  partyTimer=setTimeout(()=>{if(page===21&&partyBus===fx)buses[5].gain.setTargetAtTime(.22,ctx.currentTime,.6)},3200)
 }
-const chords=[[50,57,62,66,69],[45,52,61,64,69],[47,54,59,62,66],[43,50,59,62,67],[50,57,62,66,69],[42,49,57,61,66],[43,50,59,62,67],[45,52,57,61,64]]
-const piano=[74,0,76,78,0,81,76,0,0,73,74,76,74,0,71,69,0,66,67,0,69,71,0,0,74,0,76,78,81,83,81,0,78,76,0,73,71,0,74,78,76,74,73,0,69,0,0,0]
 function tone(bus,key,level,len,t,attack=.016,wave='sine',bend=1){
  const osc=ctx.createOscillator(),env=ctx.createGain(),f=440*2**((key-69)/12)
  osc.type=wave;osc.frequency.setValueAtTime(f,t)
@@ -919,51 +929,28 @@ function tone(bus,key,level,len,t,attack=.016,wave='sine',bend=1){
  env.gain.exponentialRampToValueAtTime(.00001,t+len);env.gain.linearRampToValueAtTime(0,t+len+.02)
  osc.connect(env).connect(bus);osc.start(t);osc.stop(t+len+.04)
 }
-const ending=[69,0,74,0,0,78,76,0,73,69,0,0,71,0,74,78,0,0,79,0,0,74,0,71,69,0,0,66,0,74,73,0,0,69,0,0,67,0,71,74,0,0,73,0,69,0,0,0]
-function schedule(i,t){
- if(audible===6){
-  const b=i%6,c=chords[Math.floor(i/6)%8],bus=buses[6],m=ending[i%48]
-  if(!b)c.slice(1,4).forEach((p,k)=>tone(bus,p,.018,7,t+k*.08,.68,'triangle'))
-  if(b%2===0)tone(bus,c[b/2],.042,4.6,t,.055)
-  if(m){tone(bus,m,.036,3.7,t+.055,.035);tone(bus,m+12,.005,1.9,t+.06,.02)}
-  return
- }
- const b=i%6,c=chords[Math.floor(i/6)%8],j=i%48,bus=buses[0]
- if(!b)c.slice(1,4).forEach((p,k)=>tone(bus,p,.012,5.5,t+.055*k,.56,'triangle'))
- const key=c[[0,1,2,3,4,1][b]],m=piano[j]
- tone(bus,key,.042,2.75,t,.025)
- tone(bus,key+12,.006,1.12,t+.009)
- if(m){tone(bus,m,.043,2.55,t+.04,.024);tone(bus,m+12,.006,1.5,t+.05,.02)}
-}
-function queue(){
- if(!playing||(audible!==0&&audible!==6))return
- if(nextAt<ctx.currentTime)nextAt=ctx.currentTime+.04
- while(nextAt<ctx.currentTime+.35){schedule(tick++,nextAt);nextAt+=audible===6?.46:.36}
-}
 function initMusic(){
+ try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
  ctx=new (window.AudioContext||window.webkitAudioContext)()
  master=ctx.createGain();master.gain.value=0;master.connect(ctx.destination)
  buses=players.map(()=>{const bus=ctx.createGain();bus.gain.value=0;bus.connect(master);return bus})
- const echo=ctx.createDelay(1),wet=ctx.createGain()
- echo.delayTime.value=.54;wet.gain.value=.13;buses[6].connect(echo);buses[0].connect(echo).connect(wet).connect(master)
  players.forEach((el,i)=>{if(el)ctx.createMediaElementSource(el).connect(buses[i])})
 }
 function setMusic(on){
  if(!on&&partyBus){partyBus.gain.setTargetAtTime(0,ctx.currentTime,.03);partyBus=null;clearTimeout(partyTimer);buses[5].gain.setTargetAtTime(.22,ctx.currentTime,.4)}
  if(!ctx)initMusic()
- clearTimeout(sleepTimer);clearInterval(timer);playing=on
+ clearTimeout(sleepTimer);playing=on;blocked=false
  if(on){
   ctx.resume()
   profile=-1
   syncMusic();ringCall()
   master.gain.setTargetAtTime(.92,ctx.currentTime,.15)
-  queue();timer=setInterval(queue,85)
  }else{
   ++requestId;clearTimeout(warmTimer);syncMusic();ringCall()
   master.gain.setTargetAtTime(0,ctx.currentTime,.055)
   sleepTimer=setTimeout(()=>{if(!playing){players.filter(Boolean).forEach(el=>el.pause());ctx.suspend()}},750)
  }
- sound.textContent=on?'Ⅱ Pause':((tick||profile>0)?'♫ Resume':'♫ Play')
+ sound.textContent=on?'Ⅱ Pause':'♫ Resume'
  sound.setAttribute('aria-pressed',String(on))
 }
 sound.onclick=()=>setMusic(!playing)
